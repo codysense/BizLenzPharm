@@ -1353,6 +1353,32 @@ export class PosController {
           .json({ error: "At least one product is required to pause a sale" });
       }
 
+      // Blank payment rows are common while a POS sale is being paused. Store
+      // them as SQL NULL, and reject stale account IDs before the FK insert.
+      const payments = (data.payments ?? []).map((payment) => ({
+        ...payment,
+        cashAccountId: payment.cashAccountId?.trim() || null,
+      }));
+      const requestedAccountIds = [
+        ...new Set(
+          payments
+            .map((payment) => payment.cashAccountId)
+            .filter((id): id is string => id !== null),
+        ),
+      ];
+      if (requestedAccountIds.length) {
+        const accounts = await prisma.cashAccount.findMany({
+          where: { id: { in: requestedAccountIds } },
+          select: { id: true },
+        });
+        const existingAccountIds = new Set(accounts.map((account) => account.id));
+        if (requestedAccountIds.some((id) => !existingAccountIds.has(id))) {
+          return res.status(400).json({
+            error: "A selected payment cash account no longer exists. Please select an available account.",
+          });
+        }
+      }
+
       const result = await prisma.$transaction(async (tx) => {
         // If an existing pending sale ID is provided, delete it first (overwrite update)
         if (data.id) {
@@ -1385,7 +1411,7 @@ export class PosController {
               })),
             },
             payments: {
-              create: data.payments.map((p) => ({
+              create: payments.map((p) => ({
                 method: p.method,
                 cashAccountId: p.cashAccountId,
                 amount: p.amount,
