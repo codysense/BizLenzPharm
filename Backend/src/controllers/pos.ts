@@ -1347,10 +1347,33 @@ export class PosController {
     try {
       const data: CreatePendingSaleInput = req.body;
 
-      if (!data.saleLines.length) {
+      if (!Array.isArray(data.saleLines) || !data.saleLines.length) {
         return res
           .status(400)
           .json({ error: "At least one product is required to pause a sale" });
+      }
+
+      if (!data.sessionId) {
+        return res.status(400).json({ error: "A POS session is required to pause a sale" });
+      }
+
+      const itemIds = [...new Set(data.saleLines.map((line) => line.itemId).filter(Boolean))];
+      const [session, items, customer] = await Promise.all([
+        prisma.posSession.findUnique({ where: { id: data.sessionId }, select: { id: true } }),
+        prisma.item.findMany({ where: { id: { in: itemIds } }, select: { id: true } }),
+        data.customerId
+          ? prisma.customer.findUnique({ where: { id: data.customerId }, select: { id: true } })
+          : Promise.resolve(null),
+      ]);
+      if (!session) {
+        return res.status(400).json({ error: "The selected POS session no longer exists. Refresh and try again." });
+      }
+      const existingItemIds = new Set(items.map((item) => item.id));
+      if (itemIds.some((id) => !existingItemIds.has(id))) {
+        return res.status(400).json({ error: "A selected product no longer exists. Refresh the sale and try again." });
+      }
+      if (data.customerId && !customer) {
+        return res.status(400).json({ error: "The selected customer no longer exists. Refresh and try again." });
       }
 
       // Blank payment rows are common while a POS sale is being paused. Store
@@ -1435,7 +1458,12 @@ export class PosController {
       return res.status(201).json(result);
     } catch (error) {
       console.error("Create pending POS sale error:", error);
-      return res.status(500).json({ error: "Failed to pause sale" });
+      return res.status(500).json({
+        error: "Failed to pause sale",
+        ...(process.env.NODE_ENV !== "production" && error instanceof Error
+          ? { details: error.message }
+          : {}),
+      });
     }
   }
 

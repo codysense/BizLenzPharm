@@ -8,5 +8,8 @@
   },
   "devDependencies": {
     "@types/date-fns": "^2.5.3"
+  },
+  "scripts": {
+    "dev": "npm --prefix Backend run dev"
   }
 }
