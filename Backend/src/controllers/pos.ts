@@ -10,6 +10,7 @@ import { AuthRequest } from "../middleware/auth";
 import { CostingService } from "../services/costing";
 import { GeneralLedgerService } from "../services/gl";
 import { Decimal } from "@prisma/client/runtime/library";
+import { randomUUID } from "crypto";
 
 const prisma = new PrismaClient();
 const costingService = new CostingService();
@@ -1410,9 +1411,10 @@ export class PosController {
           });
         }
 
-        // Generate temporary sale number: P-000001 format
-        const count = await tx.pendingPOSSale.count();
-        const saleNo = `P-${String(count + 1).padStart(6, "0")}`;
+        // Do not derive this from row count: deleted rows create gaps, and
+        // concurrent requests can observe the same count. A random UUID keeps
+        // the value unique across Render instances without a database sequence.
+        const saleNo = `P-${randomUUID()}`;
 
         // Create the pending sale header
         const pendingSale = await tx.pendingPOSSale.create({
