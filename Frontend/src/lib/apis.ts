@@ -31,7 +31,13 @@ class ApiClient {
       
       // Handle 401 - token expired
       if (response.status === 401 && accessToken && refreshToken) {
-        const newAccessToken = await this.refreshAccessToken();
+        // If another request already refreshed while this one was in flight,
+        // just retry with the current token instead of refreshing again.
+        const latest = useAuthStore.getState().accessToken;
+        const newAccessToken =
+          latest && latest !== accessToken
+            ? latest
+            : await this.refreshAccessToken();
         if (newAccessToken) {
           // Retry original request with new token
           config.headers = {
@@ -71,7 +77,19 @@ class ApiClient {
     }
   }
 
-  private async refreshAccessToken(): Promise<string | null> {
+  // Shared across all requests so parallel 401s trigger ONE refresh
+  private refreshPromise: Promise<string | null> | null = null;
+
+  private refreshAccessToken(): Promise<string | null> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.doRefresh().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    return this.refreshPromise;
+  }
+
+  private async doRefresh(): Promise<string | null> {
     try {
       const { refreshToken } = useAuthStore.getState();
       const response = await fetch(`${this.baseURL}/auth/refresh`, {
@@ -81,11 +99,11 @@ class ApiClient {
       });
 
       if (response.ok) {
-        const { accessToken } = await response.json();
-        // Update only the access token in store
-        const { user, refreshToken: currentRefreshToken } = useAuthStore.getState();
+        // The backend rotates the refresh token, so store the new one too
+        const { accessToken, refreshToken: newRefreshToken } = await response.json();
+        const { user } = useAuthStore.getState();
         if (user) {
-          useAuthStore.getState().setAuth(user, accessToken, currentRefreshToken!);
+          useAuthStore.getState().setAuth(user, accessToken, newRefreshToken);
         }
         return accessToken;
       }

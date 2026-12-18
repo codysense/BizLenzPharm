@@ -367,37 +367,52 @@ export class AuthController {
         return res.status(401).json({ error: "Invalid refresh token" });
       }
 
-      // 5️ Delete old refresh token (rotation)
-      await prisma.refreshToken.delete({
-        where: { id: existingToken.id },
-      });
-
-      // 6️ Generate new tokens
-      const newAccessToken = generateToken(
-        { userId: user.id, email: user.email, sessionToken: hashedToken },
-        process.env.JWT_SECRET as string,
-        process.env.JWT_ACCESS_EXPIRY as string,
-      );
-
+      // 5️ Generate new tokens
       const newRefreshToken = generateToken(
         { userId: user.id },
         process.env.JWT_REFRESH_SECRET as string,
         process.env.JWT_REFRESH_EXPIRY as string,
       );
 
-      // 7️ Hash new refresh token before storing
       const newHashedToken = crypto
         .createHash("sha256")
         .update(newRefreshToken)
         .digest("hex");
 
-      await prisma.refreshToken.create({
-        data: {
-          token: newHashedToken,
-          userId: user.id,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        },
+      // The access token must reference the NEW session token, since the
+      // session row is re-pointed to it below.
+      const newAccessToken = generateToken(
+        { userId: user.id, email: user.email, sessionToken: newHashedToken },
+        process.env.JWT_SECRET as string,
+        process.env.JWT_ACCESS_EXPIRY as string,
+      );
+
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+      // 6️ Rotate atomically. deleteMany returns a count instead of throwing,
+      // so when two requests race with the same token only one wins.
+      const rotated = await prisma.$transaction(async (tx) => {
+        const deleted = await tx.refreshToken.deleteMany({
+          where: { id: existingToken.id },
+        });
+        if (deleted.count !== 1) return false;
+
+        // Keep the user session tied to the live refresh token
+        await tx.userSession.updateMany({
+          where: { userId: user.id, refreshToken: hashedToken },
+          data: { refreshToken: newHashedToken, expiresAt },
+        });
+
+        await tx.refreshToken.create({
+          data: { token: newHashedToken, userId: user.id, expiresAt },
+        });
+        return true;
       });
+
+      if (!rotated) {
+        // Token was already rotated by a concurrent request
+        return res.status(401).json({ error: "Invalid refresh token" });
+      }
 
       // 8️ Return new tokens
       res.json({
